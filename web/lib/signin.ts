@@ -55,7 +55,11 @@ export function clientOf(req: Request, hint?: unknown): Client {
   return { ip, where, device: deviceOf(h.get('user-agent') || '', hint) };
 }
 
+/** The iOS app signs in with the password or an API key, and has no place to type a code. */
+const isApp = (ua: string) => /^Trove-iOS\//.test(ua);
+
 function deviceOf(ua: string, hint?: unknown) {
+  if (isApp(ua)) return 'the Trove iOS app';
   let browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : /CFNetwork|Darwin/.test(ua) ? 'the Trove app' : 'a browser';
   // Brave looks like Chrome from the server; the sign-in page says so (it only changes this label).
   if (browser === 'Chrome' && hint === 'Brave') browser = 'Brave';
@@ -148,6 +152,15 @@ export async function signIn(req: Request): Promise<Response> {
   }
 
   if (factor === 'key') return needsCode('This browser is new to Trove: enter one of your API keys to approve it.', { via: 'key' });
+  if (isApp(req.headers.get('user-agent') || '')) {
+    // No code for the app (it couldn't take one), but you still hear that your password was used.
+    const key = `app:${c.ip}`;
+    if (!(now - (lastSent.get(key)?.at || 0) < RESEND_MS)) {
+      lastSent.set(key, { token: '', at: now });
+      notify(`📱 <b>Your Trove password was used to sign in to the iOS app</b> on a new device: ${from(c)}\nThe app needs an API key to finish. Not you? Then someone knows your Trove password: change TROVE_PASSWORD in Vercel.`).catch(() => {});
+    }
+    return needsCode('This device is new to Trove. Sign in with one of your API keys instead of the password (make one in Settings in the web app).', { via: 'key' });
+  }
   const sent = lastSent.get(c.ip);
   if (sent && now - sent.at < RESEND_MS && openChallenge(sent.token)) return needsCode('Enter the code Trove sent to your Telegram, or one of your API keys.', { via: 'telegram', challenge: sent.token });
   const ch = newChallenge();

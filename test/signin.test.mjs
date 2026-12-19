@@ -75,6 +75,22 @@ test('an API key approves a new browser too (and you hear about it)', async () =
   assert.match(sent.at(-1).text, /API key/);
 });
 
+test('the iOS app is asked for an API key instead of a code it could not type', async () => {
+  const res = await POST(new Request('https://trove.test/api/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-real-ip': '198.51.100.30', 'user-agent': 'Trove-iOS/1.0' },
+    body: JSON.stringify({ password: 'correct horse battery' }),
+  }));
+  const body = await res.json();
+  assert.equal(res.status, 403);
+  assert.equal(body.via, 'key');
+  assert.equal(body.challenge, undefined);
+  assert.match(body.error, /API keys/);
+  const msg = sent.at(-1);
+  assert.match(msg.text, /iOS app/);
+  assert.equal(codeIn(msg), undefined, 'no code sent');
+});
+
 test('codes expire, die after a few wrong tries, and are not resent too often', async () => {
   const ip = '198.51.100.20';
   const first = await login({ password: 'correct horse battery' }, { ip });
