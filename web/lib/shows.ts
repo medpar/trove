@@ -2,7 +2,7 @@
 // listed once, the YouTube and Spotify copies paired, and grouped into series. Spotify has no
 // playlists for series (the YC podcast mixes Lightcone, How To Build The Future, Startup School…),
 // so series come from the show's YouTube playlists (through the pairing), from title rules, or by hand.
-// Show settings live in Blob state (shows.json); each show's catalog is cached in catalog/<id>.json.
+// Show settings live in Trove's state store (shows.json); each show's catalog is cached in catalog/<id>.json.
 import 'server-only';
 import { commonWords, matchAll, seriesFor, spotifyShowId, suggestSeries, titleSimilarity } from '../../extension/lib/progress.js';
 import { applyEvents, lookupRefs, showEpisodes, toCard, type Card, type EpisodeEvent, type P } from './episodes';

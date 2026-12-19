@@ -3,7 +3,10 @@
 //   POST /v1/chat/completions  {model, messages, max_tokens, temperature}
 //   POST /v1/embeddings        {model, input}
 // PDFs sent as a "file" part are converted with Workers AI's free document-to-Markdown.
-// Auth: Authorization: Bearer <TROVE_AI_SECRET>.
+// Also Trove's small state (sign-ins, sync bookkeeping, caches) in Workers KV, so it costs nothing
+// on Vercel (Trove's TROVE_STATE_URL = https://<this worker>/state):
+//   GET | PUT | DELETE /state/<name>     the JSON document stored under <name>
+// Auth: Authorization: Bearer <TROVE_AI_SECRET> (or TROVE_STATE_SECRET for /state, when set).
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
 const fail = (status, message, type = 'error') => json({ error: { message, type } }, status);
@@ -43,6 +46,32 @@ function textOf(out) {
 }
 
 const stripThinking = (s) => s.replace(/<think>[\s\S]*?<\/think>\s*/g, '').trim();
+
+const STATE_NAME = /^[\w.-]+(\/[\w.-]+)*$/;
+
+async function state(req, env, name) {
+  if (!env.STATE) return fail(501, 'This worker has no STATE KV namespace (see wrangler.toml)');
+  if (!name || name.length > 200 || name.includes('..') || !STATE_NAME.test(name)) return fail(400, 'Bad state name');
+  try {
+    if (req.method === 'GET') {
+      const value = await env.STATE.get(name, 'stream');
+      return value ? new Response(value, { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }) : fail(404, 'Not found', 'not_found');
+    }
+    if (req.method === 'PUT') {
+      await env.STATE.put(name, await req.arrayBuffer());
+      return json({ ok: true });
+    }
+    if (req.method === 'DELETE') {
+      await env.STATE.delete(name);
+      return json({ ok: true });
+    }
+    return fail(405, 'GET, PUT or DELETE');
+  } catch (e) {
+    // KV takes one write per second per key and has daily free limits: Trove retries or reports it.
+    const msg = String(e?.message || e);
+    return fail(/429|too many|limit/i.test(msg) ? 429 : 503, `Workers KV: ${msg}`);
+  }
+}
 
 async function chat(body, env) {
   const messages = Array.isArray(body.messages) ? body.messages : [];
@@ -99,8 +128,19 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (req.method === 'GET' && url.pathname === '/health') return json({ ok: true });
-    if (req.method !== 'POST') return fail(405, 'POST only');
     const auth = req.headers.get('authorization') || '';
+    if (url.pathname.startsWith('/state/')) {
+      const secret = env.TROVE_STATE_SECRET || env.TROVE_AI_SECRET;
+      if (!secret || !same(auth.replace(/^Bearer\s+/i, ''), secret)) return fail(401, 'Unauthorized', 'authentication_error');
+      let name;
+      try {
+        name = decodeURIComponent(url.pathname.slice('/state/'.length));
+      } catch {
+        return fail(400, 'Bad state name');
+      }
+      return state(req, env, name);
+    }
+    if (req.method !== 'POST') return fail(405, 'POST only');
     if (!env.TROVE_AI_SECRET || !same(auth.replace(/^Bearer\s+/i, ''), env.TROVE_AI_SECRET)) return fail(401, 'Unauthorized', 'authentication_error');
     let body;
     try {

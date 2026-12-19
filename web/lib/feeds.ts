@@ -1,10 +1,8 @@
-// RSS / Atom feeds and newsletters with a feed. Subscriptions live in Blob state; entries are
+// RSS / Atom feeds and newsletters with a feed. Subscriptions live in Trove's state store; entries are
 // read live (cached for a few minutes) and shown in the Feeds view, so nothing reaches the
 // library until you save it, unless a feed is set to auto-save into a collection.
 import 'server-only';
 import { createHash } from 'node:crypto';
-import { DOMParser, parseHTML } from 'linkedom';
-import { parseFeed } from './feed-parse';
 import { save } from './store';
 import { readState, writeState } from './state';
 
@@ -38,6 +36,7 @@ export async function discover(input: string): Promise<{ url: string; title: str
   const u = new URL(url);
   if (/(^|\.)reddit\.com$/.test(u.hostname) && !u.pathname.endsWith('.rss')) url = `${u.origin}${u.pathname.replace(/\/$/, '')}/.rss`;
   if (/(^|\.)medium\.com$/.test(u.hostname) && !u.pathname.startsWith('/feed')) url = `${u.origin}/feed${u.pathname}`;
+  const [{ parseHTML }, { parseFeed }] = await Promise.all([import('linkedom'), import('./feed-parse')]);
   const got = await fetchText(url);
   if (looksLikeFeed(got.text)) {
     const parsed = parseFeed(got.text, got.url);
@@ -74,6 +73,7 @@ async function entriesOf(f: Feed, maxAge = 15 * 60e3): Promise<{ entries: Entry[
   const c = cache.get(f.id);
   if (c && Date.now() - c.at < maxAge) return c;
   try {
+    const { parseFeed } = await import('./feed-parse');
     const got = await fetchText(f.url);
     const parsed = parseFeed(got.text, got.url);
     const entries = parsed.entries.map((e) => ({ ...e, id: idOf(e.url), feedId: f.id, feed: f.title }));
@@ -122,6 +122,7 @@ export async function unsubscribe(id: string) {
 
 /** OPML import: subscribe to every feed in the file (without auto-save). */
 export async function importOpml(xml: string) {
+  const { DOMParser } = await import('linkedom');
   const doc: any = new DOMParser().parseFromString(xml, 'text/xml');
   const outlines = [...doc.querySelectorAll('outline[xmlUrl]')];
   const feeds = await getFeeds();

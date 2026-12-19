@@ -3,20 +3,25 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import { Notion, NotionError } from '../../extension/lib/notion.js';
-import { ensureSchema, xKey } from '../../extension/lib/schema.js';
+import { ensureSchemaProps, xKey } from '../../extension/lib/schema.js';
 import { buildBlocks, buildProperties, titleFor } from '../../extension/lib/render.js';
 import { chunk } from '../../extension/lib/util.js';
 import { env } from './env';
-import { extract, fxTweet, mergeClientMeta, plain, youtubeSections, type Extracted, type YouTubeData } from './extract';
+import type { Extracted, YouTubeData } from './extract';
 import { fxToPost } from './fx';
 import { formatSize } from './media';
 import { parseQuery, type Query } from './query';
+import { plain } from './text';
 import { cleanUrl, domainOf, findUrls, isUrl, platformOf, tweetId, urlKey } from './url';
 
 // ---------- schema ----------
 
 export { L, TYPES, X_TYPE, librarySchema } from './library-schema.js';
 import { L, X_TYPE } from './library-schema.js';
+
+// The HTML parsers (linkedom, Readability, Turndown) load only when something is fetched and
+// extracted, not on every cold start of a route that reads the library.
+const extractor = () => import('./extract');
 
 // ---------- client ----------
 
@@ -31,9 +36,11 @@ export function schemaOf(force = false): Promise<Record<string, any>> {
   if (!schemaReady || force) {
     schemaReady = (async () => {
       const id = env().libraryDs;
+      // The check reads the schema anyway: one Notion request on a cold start, not two.
       if (!ensured) {
-        await ensureSchema(notion(), id);
+        const props = await ensureSchemaProps(notion(), id);
         ensured = true;
+        return props as Record<string, any>;
       }
       const ds = await notion().getDataSource(id);
       return ds.properties as Record<string, any>;
@@ -251,14 +258,22 @@ export type ListOptions = { q?: string; query?: Partial<Query>; sort?: Sort; cur
 
 /** List items, newest first by default. The cursor wraps Notion's own. */
 export async function list(opts: ListOptions = {}): Promise<{ items: Item[]; cursor: string | null }> {
-  const limit = Math.min(Math.max(opts.limit || 40, 1), 100);
+  // Over 100 (Notion's page size) reads several pages in one request: a full export takes a couple of requests.
+  const limit = Math.min(Math.max(opts.limit || 40, 1), 1000);
   const sort = opts.sort || 'newest';
   const q = parseQuery(opts.q || '', { ...(opts.query || {}), source: opts.query?.source || opts.source || 'all' });
   const filter = buildFilter(q, await schemaOf());
   const c = dec(opts.cursor);
   if (filter === null || c.l === null) return { items: [], cursor: null };
-  const res = await notion().query(env().libraryDs, clean({ filter, sorts: sortsFor(sort), page_size: limit, start_cursor: c.l || undefined }), await lightProps());
-  return { items: res.results.map(toItem), cursor: res.has_more ? enc({ l: res.next_cursor }) : null };
+  const props = await lightProps();
+  const items: Item[] = [];
+  let next: string | undefined = c.l || undefined;
+  do {
+    const res = await notion().query(env().libraryDs, clean({ filter, sorts: sortsFor(sort), page_size: Math.min(100, limit - items.length), start_cursor: next }), props);
+    items.push(...res.results.map(toItem));
+    next = res.has_more ? res.next_cursor : undefined;
+  } while (next && items.length < limit);
+  return { items, cursor: next ? enc({ l: next }) : null };
 }
 
 /** Property ids for list queries: everything except the big archive columns (full text, vectors). */
@@ -395,8 +410,8 @@ export async function save(input: SaveInput): Promise<SaveResult> {
     ? pinExtracted(url, input.meta)
     : input.archive === false
       ? await extractLite(url)
-      : await withTimeout(extract(url), 25000, () => extractLite(url));
-  if (input.meta && !input.meta.pin) e = mergeClientMeta(e, input.meta);
+      : await withTimeout(extractor().then((x) => x.extract(url)), 25000, () => extractLite(url));
+  if (input.meta && !input.meta.pin) e = (await extractor()).mergeClientMeta(e, input.meta);
   if (input.title) e.title = input.title;
   if (input.type) e.type = input.type as Extracted['type'];
   return createLibraryPage(url, key, e, { ...input, note });
@@ -664,7 +679,7 @@ async function saveTweet(id: string, input: SaveInput): Promise<SaveResult> {
   await schemaOf();
   const existing = await findTweet(id);
   if (existing) return { item: await mergeInto(existing, input), created: false };
-  const fx = await fxTweet(id);
+  const fx = await (await extractor()).fxTweet(id);
   if (!fx) throw new Error(`Could not read X post ${id} (deleted, private, or FxTwitter unavailable)`);
   const t = fxToPost(fx);
   const media = [...t.media, ...(t.quoted?.media || [])];
@@ -714,6 +729,7 @@ export async function update(id: string, patch: Patch): Promise<Item> {
 
 export async function remove(id: string) {
   await notion().updatePage(id, { in_trash: true });
+  forgetFacets(id);
 }
 
 /** Bring an item back from Notion's trash (undo a delete). */
@@ -725,7 +741,7 @@ export async function restore(id: string) {
 export async function enrichYouTube(id: string, d: YouTubeData) {
   const page = await notion().req('GET', `/pages/${id}`);
   const item = toItem(page);
-  const md = youtubeSections(d);
+  const md = (await extractor()).youtubeSections(d);
   if (md) await notion().req('PATCH', `/pages/${id}/markdown`, { type: 'insert_content', insert_content: { content: md } });
   const words = ((d.transcript || d.description || '').match(/[\p{L}\p{N}]+/gu) || []).length;
   const props: Record<string, unknown> = {
@@ -796,62 +812,120 @@ export type Stats = {
   at: number;
 };
 
+// The counts come from a small index of every item's facets (collection, tags, type, platform,
+// flags) kept in Trove's state store. Notion is asked only for pages edited since the last look
+// (usually nothing, one request) instead of reading the whole library on every cold start, and the
+// whole library once a day (which also drops deleted items).
+type Facets = [collection: string | null, tags: string[], type: string, platform: string, flags: number];
+type FacetIndex = { v: 2; at: number; full: number; items: Record<string, Facets> };
+
+const FACETS_STATE = 'library-facets.json';
+const F = { favorite: 1, read: 2, note: 4, highlights: 8, broken: 16, remind: 32 };
+/** At most one look at Notion per instance in this window (writes made here skip it). */
+const STATS_FRESH_MS = 60_000;
+const FULL_SCAN_MS = 24 * 3600e3;
+/** A pull to refresh reads the whole library (to drop items deleted in Notion) at most this often. */
+const FRESH_FULL_MS = 3600e3;
+/** Keep the stored index's time current at least this often, so cold starts ask for little. */
+const PERSIST_MS = 30 * 60_000;
+
+let facets: FacetIndex | null = null;
+let facetsChecked = 0;
+let facetsPersisted = 0;
 let statsCache: Stats | null = null;
 let statsPending: Promise<Stats> | null = null;
 
-// A cold instance answers from the last counts saved in Blob (refreshing in the background), so
-// pickers in Telegram and the Shortcuts don't wait for a full scan. Writes in this instance turn it off.
-let blobStatsOk = true;
+const facetsOf = (it: Item): Facets => [
+  it.collection,
+  it.tags,
+  it.type,
+  it.platform,
+  (it.favorite ? F.favorite : 0) | (it.read ? F.read : 0) | (it.note ? F.note : 0) | (it.highlights ? F.highlights : 0) | (it.status === 'Broken' ? F.broken : 0) | (it.remind ? F.remind : 0),
+];
+
+/** Read pages (all, or edited since a time) into the index; returns how many entries changed. */
+async function scanFacets(props: Record<string, any>, since: number | null, items: Record<string, Facets>) {
+  const ids = [L.collection, L.tags, L.type, L.platform, L.favorite, L.read, L.note, L.highlights, L.status, L.remind].map((n) => props[n]?.id).filter(Boolean);
+  // Notion's edit times are rounded to the minute.
+  const filter = since ? { filter: { timestamp: 'last_edited_time', last_edited_time: { on_or_after: new Date(since - 120_000).toISOString() } } } : {};
+  let changed = 0;
+  for await (const page of notion().queryAll(env().libraryDs, filter, ids)) {
+    const next = facetsOf(toItem(page));
+    const prev = items[page.id];
+    if (prev && JSON.stringify(prev) === JSON.stringify(next)) continue;
+    items[page.id] = next;
+    changed++;
+  }
+  return changed;
+}
+
+function countFacets(idx: FacetIndex, props: Record<string, any>): Stats {
+  const s: Stats = { total: 0, library: 0, x: 0, unsorted: 0, favorites: 0, unread: 0, notes: 0, highlights: 0, broken: 0, reminders: 0, noTags: 0, collections: [], tags: [], types: [], platforms: [], at: idx.at };
+  const col = new Map<string, number>();
+  const tag = new Map<string, number>();
+  const typ = new Map<string, number>();
+  const plat = new Map<string, number>();
+  const bump = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) || 0) + 1);
+  for (const [collection, tags, type, platform, flags] of Object.values(idx.items)) {
+    s.total++;
+    if (type === X_TYPE) s.x++;
+    else s.library++;
+    if (collection) bump(col, collection);
+    else s.unsorted++;
+    if (!tags.length) s.noTags++;
+    tags.forEach((t) => bump(tag, t));
+    bump(typ, type);
+    bump(plat, platform);
+    if (flags & F.favorite) s.favorites++;
+    if (!(flags & F.read)) s.unread++;
+    if (flags & F.note) s.notes++;
+    if (flags & F.highlights) s.highlights++;
+    if (flags & F.broken) s.broken++;
+    if (flags & F.remind) s.reminders++;
+  }
+  const colorOf = (opts: any[], name: string) => opts.find((x: any) => x.name === name)?.color || 'default';
+  const facet = (m: Map<string, number>, opts: any[] = []) => [...m].map(([name, count]) => ({ name, count, color: colorOf(opts, name) })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  s.collections = facet(col, props[L.collection]?.select?.options).sort((a, b) => a.name.localeCompare(b.name));
+  s.tags = facet(tag, props[L.tags]?.multi_select?.options);
+  s.types = facet(typ);
+  s.platforms = facet(plat);
+  return s;
+}
 
 export async function stats({ fresh = false } = {}): Promise<Stats> {
-  if (statsCache && !fresh && Date.now() - statsCache.at < 5 * 60 * 1000) return statsCache;
+  if (statsCache && !fresh && Date.now() - facetsChecked < STATS_FRESH_MS) return statsCache;
   if (statsPending) return statsPending;
-  if (!statsCache && !fresh && blobStatsOk) {
-    blobStatsOk = false;
-    const { readState } = await import('./state');
-    const saved = await readState<Stats>('stats.json').catch(() => null);
-    if (saved && Date.now() - saved.at < 6 * 3600e3) {
-      statsCache = saved;
-      void stats({ fresh: true }).catch(() => {});
-      return saved;
-    }
-  }
   statsPending = (async () => {
     const props = await schemaOf();
-    const s: Stats = { total: 0, library: 0, x: 0, unsorted: 0, favorites: 0, unread: 0, notes: 0, highlights: 0, broken: 0, reminders: 0, noTags: 0, collections: [], tags: [], types: [], platforms: [], at: Date.now() };
-    const col = new Map<string, number>();
-    const tag = new Map<string, number>();
-    const typ = new Map<string, number>();
-    const plat = new Map<string, number>();
-    const bump = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) || 0) + 1);
-    const ids = [L.collection, L.tags, L.type, L.platform, L.favorite, L.read, L.note, L.highlights, L.status, L.remind].map((n) => props[n]?.id).filter(Boolean);
-    for await (const page of notion().queryAll(env().libraryDs, {}, ids)) {
-      const it = toItem(page);
-      s.total++;
-      if (it.type === X_TYPE) s.x++;
-      else s.library++;
-      if (it.collection) bump(col, it.collection);
-      else s.unsorted++;
-      if (!it.tags.length) s.noTags++;
-      it.tags.forEach((t) => bump(tag, t));
-      bump(typ, it.type);
-      bump(plat, it.platform);
-      if (it.favorite) s.favorites++;
-      if (!it.read) s.unread++;
-      if (it.note) s.notes++;
-      if (it.highlights) s.highlights++;
-      if (it.status === 'Broken') s.broken++;
-      if (it.remind) s.reminders++;
+    const started = Date.now();
+    let idx = facets;
+    if (!idx) {
+      const { readState } = await import('./state');
+      const stored = await readState<FacetIndex>(FACETS_STATE).catch(() => null);
+      if (stored?.v === 2 && stored.items) {
+        idx = stored;
+        facetsPersisted = stored.at;
+      }
     }
-    const colorOf = (opts: any[], name: string) => opts.find((x: any) => x.name === name)?.color || 'default';
-    const facet = (m: Map<string, number>, opts: any[] = []) => [...m].map(([name, count]) => ({ name, count, color: colorOf(opts, name) })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-    s.collections = facet(col, props[L.collection]?.select?.options).sort((a, b) => a.name.localeCompare(b.name));
-    s.tags = facet(tag, props[L.tags]?.multi_select?.options);
-    s.types = facet(typ);
-    s.platforms = facet(plat);
-    statsCache = s;
-    import('./state').then(({ writeState, stateReady }) => (stateReady() ? writeState('stats.json', s) : undefined)).catch(() => {});
-    return s;
+    let changed: number;
+    if (!idx || started - idx.full > (fresh ? FRESH_FULL_MS : FULL_SCAN_MS)) {
+      const items: Record<string, Facets> = {};
+      await scanFacets(props, null, items);
+      idx = { v: 2, at: started, full: started, items };
+      changed = 1;
+    } else {
+      changed = await scanFacets(props, idx.at, idx.items);
+      idx.at = started;
+    }
+    facets = idx;
+    facetsChecked = Date.now();
+    statsCache = countFacets(idx, props);
+    if (changed || started - facetsPersisted > PERSIST_MS) {
+      facetsPersisted = started;
+      const snapshot = { ...idx };
+      import('./state').then(({ writeState, stateReady }) => (stateReady() ? writeState(FACETS_STATE, snapshot) : undefined)).catch(() => {});
+    }
+    return statsCache;
   })().finally(() => {
     statsPending = null;
   });
@@ -860,34 +934,69 @@ export async function stats({ fresh = false } = {}): Promise<Stats> {
 
 /** Call after writes: counts and select options (new tags/collections) may have changed. */
 export const invalidateStats = () => {
-  statsCache = null;
+  facetsChecked = 0;
   schemaReady = null;
-  blobStatsOk = false;
 };
+
+/** An item moved to the trash: Notion won't list it again, so drop it from the counts here. */
+function forgetFacets(id: string) {
+  invalidateStats();
+  if (!facets) return;
+  const key = Object.keys(facets.items).find((k) => k.replace(/-/g, '') === id.replace(/-/g, ''));
+  if (!key) return;
+  delete facets.items[key];
+  const snapshot = { ...facets };
+  facetsPersisted = Date.now();
+  import('./state').then(({ writeState, stateReady }) => (stateReady() ? writeState(FACETS_STATE, snapshot) : undefined)).catch(() => {});
+}
 
 // ---------- link health ----------
 
+// When each link was last checked lives in the state store, so a check writes to Notion only when a
+// link's status changes. Rewriting every checked page each day made Notion report them as edited,
+// which sent them through the backup and the search index again for nothing.
+const LINKS_STATE = 'links.json';
+
 export async function checkLinks(limit = 120) {
-  await schemaOf();
+  const props = await schemaOf();
+  const { readState, stateReady, writeState } = await import('./state');
+  // null: no state store (or it failed), so fall back to Notion's Checked column.
+  const seen = stateReady() ? await readState<Record<string, number>>(LINKS_STATE).then((v) => v || {}, () => null) : null;
   // X posts need a login to check, and their content is archived anyway.
-  const res = await notion().query(env().libraryDs, {
-    filter: { and: [{ property: L.url, url: { is_not_empty: true } }, { property: L.type, select: { does_not_equal: 'Note' } }, { property: L.type, select: { does_not_equal: X_TYPE } }] },
-    sorts: [{ property: L.checked, direction: 'ascending' }],
-    page_size: Math.min(limit, 100),
-  });
+  const filter = { and: [{ property: L.url, url: { is_not_empty: true } }, { property: L.type, select: { does_not_equal: 'Note' } }, { property: L.type, select: { does_not_equal: X_TYPE } }] };
+  let pages: any[];
+  if (seen) {
+    const ids = [L.url, L.status, L.checked].map((n) => props[n]?.id).filter(Boolean);
+    const all: any[] = [];
+    for await (const page of notion().queryAll(env().libraryDs, { filter }, ids)) all.push(page);
+    const last = (p: any) => Math.max(seen[p.id] || 0, Date.parse(p.properties[L.checked]?.date?.start || '') || 0);
+    pages = all.sort((a, b) => last(a) - last(b)).slice(0, limit);
+    // Forget items that left the library.
+    const keep = new Set(all.map((p) => p.id));
+    for (const id of Object.keys(seen)) if (!keep.has(id)) delete seen[id];
+  } else {
+    const res = await notion().query(env().libraryDs, { filter, sorts: [{ property: L.checked, direction: 'ascending' }], page_size: Math.min(limit, 100) });
+    pages = res.results;
+  }
   let broken = 0;
+  let changed = 0;
   await Promise.all(
-    chunk(res.results, 8).map(async (group: any[]) => {
+    chunk(pages, 8).map(async (group: any[]) => {
       for (const page of group) {
         const url = page.properties[L.url]?.url;
         const status = await probe(url);
         if (status === 'Broken') broken++;
-        await notion().updatePage(page.id, { properties: { [L.status]: { select: { name: status } }, [L.checked]: { date: { start: new Date().toISOString() } } } }).catch(() => {});
+        const now = new Date();
+        if (seen) seen[page.id] = now.getTime();
+        if (seen && page.properties[L.status]?.select?.name === status) continue;
+        changed++;
+        await notion().updatePage(page.id, { properties: { [L.status]: { select: { name: status } }, [L.checked]: { date: { start: now.toISOString() } } } }).catch(() => {});
       }
     }),
   );
-  invalidateStats();
-  return { checked: res.results.length, broken };
+  if (seen) await writeState(LINKS_STATE, seen).catch(() => {});
+  if (changed) invalidateStats();
+  return { checked: pages.length, broken, changed };
 }
 
 async function probe(url: string): Promise<'OK' | 'Broken' | 'Redirect'> {

@@ -188,6 +188,11 @@ const plain = (rt) => (rt || []).map((t) => t.plain_text).join('');
  * Never renames or removes anything. Returns the property id map.
  */
 export async function ensureSchema(notion, dataSourceId) {
+  return idMap(await ensureSchemaProps(notion, dataSourceId));
+}
+
+/** Same as ensureSchema, returning the data source's full properties (one read when nothing is missing). */
+export async function ensureSchemaProps(notion, dataSourceId) {
   const ds = await notion.getDataSource(dataSourceId);
   const want = librarySchema();
   const have = ds.properties || {};
@@ -212,9 +217,9 @@ export async function ensureSchema(notion, dataSourceId) {
   if (titleName && titleName !== L.title && !have[L.title]) patch[titleName] = { name: L.title };
   if (Object.keys(patch).length) {
     const updated = await notion.updateDataSource(dataSourceId, { properties: patch });
-    return idMap(updated.properties);
+    return updated.properties || {};
   }
-  return idMap(have);
+  return have;
 }
 
 const idMap = (props) => Object.fromEntries(Object.entries(props || {}).map(([k, v]) => [k, v.id]));

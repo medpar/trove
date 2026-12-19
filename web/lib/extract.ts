@@ -3,6 +3,7 @@
 import { parseHTML } from 'linkedom';
 import { Readability } from '@mozilla/readability';
 import TurndownService from 'turndown';
+import { plain, wordCount } from './text';
 import { domainOf, guessType, platformOf, tweetId, youtubeId, type ItemType, type Platform } from './url';
 
 export type Media = { type: 'image' | 'video' | 'file'; url: string; alt?: string };
@@ -100,8 +101,6 @@ function tidyMd(md: string) {
   return out;
 }
 
-const plain = (md: string) => md.replace(/!\[[^\]]*]\([^)]*\)/g, '').replace(/\[([^\]]*)]\([^)]*\)/g, '$1').replace(/[#>*_`~|-]+/g, ' ').replace(/\s+/g, ' ').trim();
-const wordCount = (s: string) => (s.match(/[\p{L}\p{N}]+/gu) || []).length;
 const absolute = (u: string | null | undefined, base: string) => {
   if (!u) return null;
   try {

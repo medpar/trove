@@ -6,7 +6,6 @@ import 'server-only';
 import { AIUnavailable, MODELS, aiEnabled, aiStatus, complete, completeJson, embed, packVector, type Part } from './ai';
 import { BROWSER_COLLECTION, GITHUB_COLLECTION, PINTEREST_COLLECTION, X_COLLECTION } from './library-schema.js';
 import { env } from './env';
-import { buildSnapshot, waybackSave } from './snapshot';
 import { FULLTEXT_MAX, L, X_TYPE, invalidateStats, notion, rt, schemaOf, stats, toItem, type Item, type SaveInput, type SaveResult } from './store';
 
 const SYSTEM_COLLECTIONS = [X_COLLECTION, BROWSER_COLLECTION, PINTEREST_COLLECTION, GITHUB_COLLECTION];
@@ -185,6 +184,8 @@ export async function enrich(id: string, o: EnrichOptions = {}): Promise<EnrichR
   const isWeb = !!item.url && item.type !== X_TYPE && item.platform !== 'Upload' && /^https?:/.test(item.url);
   const archiveJob = (async () => {
     if (o.archive === false || !isWeb) return;
+    // The snapshot builder brings an HTML parser: loaded only for pages that get archived.
+    const { buildSnapshot, waybackSave } = await import('./snapshot');
     const [snap, wb] = await Promise.all([
       !item.snapshot && ARCHIVE_TYPES.has(item.type) && item.platform !== 'YouTube'
         ? buildSnapshot(item.url, o.html).catch((e) => (note(e, 'snapshot'), null))

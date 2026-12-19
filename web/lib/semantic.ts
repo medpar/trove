@@ -1,6 +1,6 @@
 // Semantic search over the library. Each item's embedding lives in Notion (the "Embedding"
 // column, int8, written by enrich()); this module keeps an in-memory index of them, backed by
-// a compact cache in Blob so cold starts don't read the whole database, and refreshed with the
+// a compact cache in the state store so cold starts don't read the whole database, and refreshed with the
 // pages edited since the cache was written.
 import 'server-only';
 import { AIUnavailable, complete, dot, embed, unpackVector } from './ai';
@@ -49,7 +49,8 @@ async function load(): Promise<Index> {
   loading = (async () => {
     let idx = index;
     if (!idx) {
-      const stored = await readState<Stored>('vectors.json');
+      // A cache: when the state store can't be read, rebuild from Notion.
+      const stored = await readState<Stored>('vectors.json').catch(() => null);
       const entries = new Map<string, Entry>();
       for (const e of stored?.entries || []) {
         const v = unpackVector(e.v);

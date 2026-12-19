@@ -1,5 +1,5 @@
 // Secrets Trove keeps for you (your Spotify and YouTube sign-ins for the server sync), encrypted
-// with a key derived from TROVE_SESSION_SECRET (AES-256-GCM) before they go into the private Blob store.
+// with a key derived from TROVE_SESSION_SECRET (AES-256-GCM) before they go into Trove's state store (lib/state.ts).
 import 'server-only';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { env } from './env';

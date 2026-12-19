@@ -10,7 +10,8 @@ import { bestMatch, mediaRef, normRanges } from './progress.js';
 
 const INDEX = 'watch:index'; // {cards: {id: card}, refs: {"yt:<id>"|"sp:<id>": id}, since, at, full}
 const OUTBOX = 'watch:outbox'; // {"yt:<id>": event}
-const SYNC_EVERY = 15 * 60e3;
+const SYNC_EVERY = 15 * 60e3; // while a YouTube or Spotify tab is open
+const SYNC_IDLE = 60 * 60e3; // otherwise (opening one syncs right away anyway)
 const FULL_EVERY = 24 * 3600e3;
 
 const ports = new Set();
@@ -19,7 +20,10 @@ let outbox = null;
 let flushTimer = null;
 let flushing = null;
 let backoff = 0;
+let retryAt = 0;
 let syncing = null;
+let syncFails = 0;
+let syncTriedAt = 0;
 
 // ---------- storage ----------
 
@@ -91,6 +95,7 @@ export async function syncIndex({ force = false } = {}) {
   await loadIndex();
   if (syncing) return syncing;
   if (!force && Date.now() - index.at < 60e3) return index;
+  syncTriedAt = Date.now();
   syncing = (async () => {
     const full = !index.since || Date.now() - (index.full || 0) > FULL_EVERY;
     let since = full ? null : index.since;
@@ -111,9 +116,21 @@ export async function syncIndex({ force = false } = {}) {
     index.since = now || new Date(Date.now() - 120e3).toISOString();
     index.at = Date.now();
     saveIndex();
+    syncFails = 0;
     return index;
-  })().finally(() => (syncing = null));
+  })()
+    .catch((e) => {
+      syncFails++;
+      throw e;
+    })
+    .finally(() => (syncing = null));
   return syncing;
+}
+
+/** Whether a pull is due: the index is older than `every`, and Trove isn't failing (then wait longer each time). */
+function syncDue(every) {
+  const wait = syncFails ? Math.min(SYNC_IDLE, 5 * 60e3 * 2 ** (syncFails - 1)) : 0;
+  return Date.now() - index.at > every && Date.now() - syncTriedAt > wait;
 }
 
 // ---------- outbox ----------
@@ -173,12 +190,14 @@ export async function flush() {
         }
         await saveOutbox();
         backoff = Math.min(15 * 60e3, backoff ? backoff * 2 : 60e3);
+        retryAt = Date.now() + backoff;
         scheduleFlush(backoff);
         throw e;
       }
     }
     await saveOutbox();
     backoff = 0;
+    retryAt = 0;
     return sent;
   })().finally(() => (flushing = null));
   return flushing;
@@ -242,7 +261,7 @@ async function onMessage(port, msg) {
     case 'hello': {
       await loadIndex();
       reply({ settings: await pageSettings() });
-      if (Date.now() - index.at > 3 * 60e3) syncIndex().catch(() => {});
+      if (syncDue(3 * 60e3)) syncIndex().catch(() => {});
       return;
     }
     case 'progress':
@@ -286,9 +305,10 @@ export function install() {
   chrome.alarms.get('watch').then((a) => a || chrome.alarms.create('watch', { periodInMinutes: 5, delayInMinutes: 1 })).catch(() => {});
   chrome.alarms.onAlarm.addListener(({ name }) => {
     if (name !== 'watch') return;
-    flush().catch(() => {});
+    // While Trove is failing, the backoff timer retries (the service worker may have dropped it: then retryAt is 0 too).
+    if (Date.now() >= retryAt) flush().catch(() => {});
     loadIndex().then(() => {
-      if (Date.now() - index.at > SYNC_EVERY) syncIndex().catch(() => {});
+      if (syncDue(ports.size ? SYNC_EVERY : SYNC_IDLE)) syncIndex().catch(() => {});
     });
   });
 }

@@ -7,11 +7,14 @@
 //   3. a public file URL that Notion downloads itself.
 import 'server-only';
 import { createHash, randomUUID } from 'node:crypto';
-import { del, get, issueSignedToken, list, presignUrl } from '@vercel/blob';
 import { env } from './env';
 import { DIRECT_MAX, STAGED_MAX, contentTypeFor, dataUrlType, decodeBase64, fileNameFor, formatSize, kindOf, readUpload, signUpload, sniff } from './media';
+import { blobReady, readState, writeState } from './state';
 import { createFileItem, mergeFile, notion, type SaveInput, type SaveResult } from './store';
 import { isUrl, urlKey } from './url';
+
+// @vercel/blob (and the HTTP client it brings) is only loaded for the uploads that need it.
+const blob = () => import('@vercel/blob');
 
 export type FileSource =
   | { kind: 'bytes'; bytes: Uint8Array; filename?: string; contentType?: string }
@@ -30,10 +33,12 @@ class HttpError extends Error {
 }
 
 /** Large uploads go through a Vercel Blob store connected to the project. */
-export const stagingReady = () => !!(process.env.BLOB_READ_WRITE_TOKEN || (process.env.BLOB_STORE_ID && process.env.VERCEL_OIDC_TOKEN));
+export const stagingReady = blobReady;
 
 const sha256 = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 const BLOB_API_VERSION = '13';
+/** When the last large upload was started (lets the daily cleanup skip listing the store). */
+const UPLOADS_STATE = 'uploads.json';
 
 async function posterId(bytes?: Uint8Array | null): Promise<string | null> {
   if (!bytes?.length || bytes.length > DIRECT_MAX) return null;
@@ -68,18 +73,19 @@ export async function saveFile(src: FileSource, input: SaveInput, o: FileOptions
     if (!t) throw new HttpError(400, 'Unknown or expired upload. Get a new upload URL with POST /api/files/uploads.');
     // Without a hash, the blob path keeps a retried request from saving the same upload twice.
     const key = t.h ? `file:${t.h}` : `file:${t.p}`;
+    const { del, get } = await blob();
     const dup = await mergeFile(key, input);
     if (dup) {
       await del(t.p).catch(() => {});
       return dup;
     }
-    const blob = await get(t.p, { access: 'private', useCache: false });
-    if (!blob || blob.statusCode !== 200 || !blob.stream) throw new HttpError(409, 'Nothing was uploaded yet: PUT the file to the upload URL first, then save it.');
-    const size = blob.blob.size;
+    const staged = await get(t.p, { access: 'private', useCache: false });
+    if (!staged || staged.statusCode !== 200 || !staged.stream) throw new HttpError(409, 'Nothing was uploaded yet: PUT the file to the upload URL first, then save it.');
+    const size = staged.blob.size;
     if (size > STAGED_MAX) throw new HttpError(413, `Files up to ${formatSize(STAGED_MAX)} can be uploaded`);
-    const contentType = contentTypeFor(t.t || blob.blob.contentType, t.n);
+    const contentType = contentTypeFor(t.t || staged.blob.contentType, t.n);
     const filename = fileNameFor(t.n, contentType);
-    const id = await notion().uploadStream(blob.stream, size, filename, contentType);
+    const id = await notion().uploadStream(staged.stream, size, filename, contentType);
     const res = await createFileItem({ id, filename, contentType, size, kind: kindOf(contentType) }, { ...details, key, poster: await posterId(o.poster) }, input);
     await del(t.p).catch(() => {});
     return res;
@@ -129,6 +135,9 @@ export async function createUpload(r: { filename?: string; contentType?: string;
   const validUntil = Date.now() + 3600e3;
   // A little slack, so an approximate size still works. The real size is read back from storage.
   const max = Math.min(STAGED_MAX, Math.ceil(size * 1.05) + 64 * 1024);
+  const { issueSignedToken, presignUrl } = await blob();
+  // The daily cleanup only lists the store when an upload was started lately (a list is a billed operation).
+  await writeState(UPLOADS_STATE, { at: Date.now() }).catch(() => {});
   const tok = await issueSignedToken({ pathname, operations: ['put'], validUntil, allowedContentTypes: [contentType], maximumSizeInBytes: max });
   const { presignedUrl } = await presignUrl(tok, { operation: 'put', pathname, access: 'private', allowedContentTypes: [contentType], maximumSizeInBytes: max });
   const upload = signUpload({ p: pathname, n: filename, t: contentType, s: size, h: sha, e: validUntil }, env().sessionSecret);
@@ -143,9 +152,12 @@ export async function createUpload(r: { filename?: string; contentType?: string;
   };
 }
 
-/** Delete staged blobs that were never saved (called by the daily cron). */
+/** Delete staged blobs that were never saved (called by the daily cron), when an upload was started in the last few days. */
 export async function cleanupUploads(olderThanMs = 24 * 3600e3) {
   if (!stagingReady()) return { deleted: 0 };
+  const last = await readState<{ at: number }>(UPLOADS_STATE).catch(() => null);
+  if (!last?.at || Date.now() - last.at > olderThanMs + 3 * 864e5) return { deleted: 0, skipped: true };
+  const { del, list } = await blob();
   let cursor: string | undefined;
   let deleted = 0;
   do {

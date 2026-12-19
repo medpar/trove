@@ -371,6 +371,13 @@ async function runSync({ deep = false, only, deadline = Date.now() + 240_000 }: 
   const pending: Pending = new Map();
   const st: SyncState = (await readState<SyncState>(STATE)) || {};
   const before = JSON.stringify(st);
+  // A state that starts empty (a new install, or a lost state store) leaves nothing in Notion to redo:
+  // what is there already went through the twin search and the one-time repairs when it was saved.
+  if (!st.spotify?.at && !st.youtube?.at && st.twinSeed === undefined) {
+    st.twinSeed = TWIN_SEARCH;
+    (st.spotify ||= {}).dateFix = 1;
+    (st.youtube ||= {}).placeholderFix = 1;
+  }
   const result: Record<string, any> = {};
   const [spc, ytc] = await Promise.all([spotifyCreds(), youtubeCreds()]);
   const events: EpisodeEvent[] = [];

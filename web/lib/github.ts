@@ -5,9 +5,9 @@
 // The starred list costs one API request per 100 stars and nothing when unchanged (ETag);
 // READMEs come from raw.githubusercontent.com, which doesn't count against the API limit.
 import 'server-only';
-import { githubHeaders, githubRepo } from './extract';
 import { GITHUB_COLLECTION } from './library-schema.js';
-import { invalidateStats, save } from './store';
+import { env } from './env';
+import { L, invalidateStats, notion, save } from './store';
 import { readState, stateReady, writeState } from './state';
 
 export type StarsState = {
@@ -30,6 +30,7 @@ export const starsConfig = () => {
 type Star = { starred_at: string; repo: any };
 
 async function page(user: string, n: number, etag?: string) {
+  const { githubHeaders } = await import('./extract');
   const res = await fetch(`https://api.github.com/users/${encodeURIComponent(user)}/starred?per_page=100&page=${n}`, {
     headers: { ...githubHeaders('application/vnd.github.star+json'), 'user-agent': 'trove-stars-sync', ...(etag ? { 'if-none-match': etag } : {}) },
     signal: AbortSignal.timeout(20000),
@@ -50,17 +51,33 @@ export async function starsStatus(): Promise<StarsState | null> {
   return readState<StarsState>('github-stars.json');
 }
 
+/**
+ * No saved progress, but stars already in the library (the progress was lost): carry on from the
+ * newest one saved instead of re-reading every star since the first.
+ */
+async function resumeFromLibrary(user: string): Promise<StarsState | null> {
+  const res = await notion().query(env().libraryDs, {
+    filter: { and: [{ property: L.source, select: { equals: 'GitHub' } }, { property: L.bookmarked, date: { is_not_empty: true } }] },
+    sorts: [{ property: L.bookmarked, direction: 'descending' }],
+    page_size: 1,
+  });
+  const newest = res.results[0]?.properties?.[L.bookmarked]?.date?.start;
+  // GitHub's own format (no milliseconds), so comparing starred_at strings keeps working.
+  return newest ? { user, backfillPage: 0, backfillDone: true, synced: 0, newest: new Date(newest).toISOString().replace(/\.\d{3}Z$/, 'Z') } : null;
+}
+
 /** Save new stars (and, on the first runs, all older ones) into the GitHub stars collection. */
 export async function syncStars({ deadline = Date.now() + 200_000, max = 150 } = {}) {
   const cfg = starsConfig();
   if (!cfg) return { configured: false as const };
-  if (!stateReady()) throw new Error('GitHub stars sync keeps its progress in Vercel Blob; connect a Blob store first');
+  if (!stateReady()) throw new Error('GitHub stars sync keeps its progress in Trove\'s state store; set TROVE_STATE_URL or connect a Blob store first');
   let state = (await starsStatus()) || null;
-  if (!state || state.user !== cfg.user) state = { user: cfg.user, backfillPage: 0, backfillDone: false, synced: 0 };
+  if (!state || state.user !== cfg.user) state = (await resumeFromLibrary(cfg.user)) || { user: cfg.user, backfillPage: 0, backfillDone: false, synced: 0 };
   let saved = 0;
   let merged = 0;
   const errors: string[] = [];
   const store = async (stars: Star[]) => {
+    const { githubRepo } = await import('./extract');
     // Oldest first, so the library's newest-first order matches the order you starred them.
     const list = [...stars].sort((a, b) => a.starred_at.localeCompare(b.starred_at));
     let next = 0;

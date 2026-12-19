@@ -52,7 +52,7 @@ export function openapi(base: string) {
             { name: 'type', in: 'query', schema: { type: 'string' } },
             { name: 'source', in: 'query', schema: { type: 'string', enum: ['all', 'library', 'x'] } },
             { name: 'sort', in: 'query', schema: { type: 'string', enum: ['newest', 'oldest', 'title', 'title_desc', 'site', 'published'] } },
-            { name: 'limit', in: 'query', schema: { type: 'integer', maximum: 100 } },
+            { name: 'limit', in: 'query', schema: { type: 'integer', maximum: 1000 } },
             { name: 'cursor', in: 'query', schema: { type: 'string' } },
           ],
           responses: { 200: { description: 'Items', content: { 'application/json': { schema: { type: 'object', properties: { items: { type: 'array', items: { $ref: '#/components/schemas/Item' } }, cursor: { type: 'string', nullable: true } } } } } } },

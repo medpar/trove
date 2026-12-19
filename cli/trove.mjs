@@ -534,7 +534,7 @@ async function cmdBackup(a) {
   const items = [];
   let cursor = null;
   do {
-    const r = await api(`/api/items?limit=100&sort=oldest${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+    const r = await api(`/api/items?limit=1000&sort=oldest${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
     items.push(...r.items);
     cursor = r.cursor;
     if (tty) process.stderr.write(`\rListed ${items.length} items…`);
