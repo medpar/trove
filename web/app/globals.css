@@ -2454,6 +2454,12 @@ code {
   color: var(--danger);
   font-size: var(--fs-sm);
 }
+.login-alt {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: -4px;
+}
 
 /* ---------- settings ---------- */
 .settings {

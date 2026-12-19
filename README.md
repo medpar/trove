@@ -214,7 +214,8 @@ flowchart LR
 | Variable | What |
 |---|---|
 | `NOTION_TOKEN`, `TROVE_LIBRARY_DS`, `TROVE_LIBRARY_DB` | Notion access and the database ids from the setup script |
-| `TROVE_PASSWORD`, `TROVE_SESSION_SECRET` | Web app sign-in |
+| `TROVE_PASSWORD`, `TROVE_SESSION_SECRET` | Web app sign-in. A browser you haven't approved also needs a code sent to your Telegram (or one of your API keys); approved browsers sign in with the password from anywhere |
+| `TROVE_SESSION_EPOCH` | Optional: set or change it to sign out every browser and forget every approved one. `TROVE_NEW_DEVICE_CHECK=off` drops the code step |
 | `TROVE_API_KEYS` | `Name:key,Name:key` (more in `TROVE_API_KEY_<NAME>`); the name shows as **Via** |
 | `TROVE_PUBLIC_URL`, `CRON_SECRET` | Public URL and the daily broken-link check |
 | `TROVE_STATE_URL` | Where Trove keeps its settings, sign-ins and sync bookkeeping: `workers/ai` URL + `/state` (Workers KV, free; it shares `AI_API_KEY`, or set `TROVE_STATE_KEY`). Without it, the Blob store below |

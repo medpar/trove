@@ -1,9 +1,17 @@
 // Auth: a signed session cookie for the web app, named API keys for agents and integrations.
-import { createHmac, timingSafeEqual } from 'node:crypto';
+// Signing in from a browser Trove hasn't seen takes a second step (lib/signin.ts): a code sent to
+// your Telegram, or one of your API keys. Approved browsers keep a signed device cookie.
+// TROVE_SESSION_EPOCH: set or change it to sign out every browser and forget every approved one.
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { env } from './env';
 
 export const SESSION_COOKIE = 'trove_session';
 export const SESSION_DAYS = 120;
+export const DEVICE_COOKIE = 'trove_device';
+/** Browsers keep a cookie at most 400 days. */
+export const DEVICE_DAYS = 400;
+/** How long a sign-in code sent to Telegram works. */
+export const CODE_MINUTES = 10;
 
 const hmac = (v: string, secret: string) => createHmac('sha256', secret).update(v).digest('base64url');
 
@@ -13,17 +21,56 @@ function safeEqual(a: string, b: string) {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
+/** What a token signs: the epoch joins in once it is set, so changing it voids every older token. */
+const signed = (v: string) => {
+  const epoch = process.env.TROVE_SESSION_EPOCH?.trim();
+  return epoch ? `${v}.${epoch}` : v;
+};
+
 export function signSession(secret = env().sessionSecret) {
   const exp = Date.now() + SESSION_DAYS * 864e5;
-  return `${exp}.${hmac(String(exp), secret)}`;
+  return `${exp}.${hmac(signed(String(exp)), secret)}`;
 }
 
 export function verifySession(value: string | undefined | null, secret = env().sessionSecret) {
   if (!value) return false;
   const [exp, sig] = value.split('.');
   if (!exp || !sig || Number(exp) < Date.now()) return false;
-  return safeEqual(sig, hmac(exp, secret));
+  return safeEqual(sig, hmac(signed(exp), secret));
 }
+
+/** A browser you approved: it signs in with the password alone. */
+export function signDevice(secret = env().sessionSecret) {
+  const id = randomBytes(9).toString('base64url');
+  const exp = Date.now() + DEVICE_DAYS * 864e5;
+  return `${id}.${exp}.${hmac(signed(`device.${id}.${exp}`), secret)}`;
+}
+
+export function verifyDevice(value: string | undefined | null, secret = env().sessionSecret) {
+  if (!value) return false;
+  const [id, exp, sig] = value.split('.');
+  if (!id || !exp || !sig || Number(exp) < Date.now()) return false;
+  return safeEqual(sig, hmac(signed(`device.${id}.${exp}`), secret));
+}
+
+// A sign-in waiting for its code. The code is derived from the challenge with the secret, so
+// nothing is stored, and only the challenges Trove handed out (signed, short-lived) have one.
+const codeFor = (nonce: string, secret: string) => String(createHmac('sha256', secret).update(signed(`code.${nonce}`)).digest().readUInt32BE(0) % 1_000_000).padStart(6, '0');
+
+export function newChallenge(secret = env().sessionSecret) {
+  const nonce = randomBytes(12).toString('base64url');
+  const exp = Date.now() + CODE_MINUTES * 60e3;
+  return { token: `${nonce}.${exp}.${hmac(signed(`challenge.${nonce}.${exp}`), secret)}`, code: codeFor(nonce, secret) };
+}
+
+/** The challenge's id when it is genuine and unexpired, else null. */
+export function openChallenge(token: string, secret = env().sessionSecret): string | null {
+  const [nonce, exp, sig] = String(token || '').split('.');
+  if (!nonce || !exp || !sig || Number(exp) < Date.now()) return null;
+  return safeEqual(sig, hmac(signed(`challenge.${nonce}.${exp}`), secret)) ? nonce : null;
+}
+
+export const codeMatches = (nonce: string, code: string, secret = env().sessionSecret) => /^\d{6}$/.test(code) && safeEqual(code, codeFor(nonce, secret));
 
 export function checkPassword(pw: string) {
   const want = env().password;
@@ -36,7 +83,7 @@ export function apiKeyName(token: string | null | undefined): string | null {
   return null;
 }
 
-function cookieValue(header: string | null, name: string) {
+export function cookieValue(header: string | null, name: string) {
   return header?.split(/;\s*/).find((c) => c.startsWith(name + '='))?.slice(name.length + 1) || null;
 }
 
