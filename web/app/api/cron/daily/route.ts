@@ -1,6 +1,5 @@
-import { caller, json, unauthorized } from '@/lib/auth';
+import { caller, isCron, json, unauthorized } from '@/lib/auth';
 import { enrichPending } from '@/lib/enrich';
-import { env } from '@/lib/env';
 import { autosaveFeeds } from '@/lib/feeds';
 import { syncStars } from '@/lib/github';
 import { rebuildIndex } from '@/lib/semantic';
@@ -12,7 +11,7 @@ export const maxDuration = 300;
  * (X sync, Pinterest, imports, feeds) and rebuild the search index cache.
  */
 export async function GET(req: Request) {
-  const cron = env().cronSecret && req.headers.get('authorization') === `Bearer ${env().cronSecret}`;
+  const cron = isCron(req);
   if (!cron && !caller(req)) return unauthorized();
   const started = Date.now();
   const feeds = await autosaveFeeds().catch((e) => ({ error: (e as Error).message }));

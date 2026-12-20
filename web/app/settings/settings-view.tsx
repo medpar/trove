@@ -1,12 +1,13 @@
 'use client';
 import {
   ArrowLeft, ArrowUpRight, Bookmark, Code2, Command, Copy, Database, Download, Eye, EyeOff, HardDrive, Headphones, Inbox, KeyRound, Landmark, Link2, LogOut, Mail,
-  MessageCircle, MonitorSmartphone, Moon, Puzzle, RefreshCw, Rss, Sparkles, Star, Sun, Upload, UserRound, Wrench,
+  MessageCircle, MonitorSmartphone, Moon, Puzzle, RefreshCw, Rss, Shield, Sparkles, Star, Sun, Upload, UserRound, Wrench,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import useSWR from 'swr';
 import { api, refreshAll } from '@/components/api';
 import { ShowsSettings } from '@/components/media-settings';
+import { Confirm, SecuritySection, useTwoFactor } from '@/components/security-settings';
 import { More, Panel, Row, Section, Segmented, Status, Switch, ago, type Kind } from '@/components/settings-ui';
 import { CodeBox, useToast } from '@/components/ui';
 import { parseFile } from './import-parse';
@@ -14,7 +15,7 @@ import { parseFile } from './import-parse';
 type Me = {
   publicUrl: string;
   notion: { library: string };
-  apiKeys: { name: string; key: string }[];
+  apiKeys: { name: string; key: string; hint?: string }[];
   cron: boolean;
   telegram: { configured: boolean; bot?: string | null };
   email: { configured: boolean; address?: string | null };
@@ -31,6 +32,7 @@ const SECTIONS = [
   { id: 'ai', label: 'AI & archive', icon: Sparkles },
   { id: 'developers', label: 'Developers', icon: Code2 },
   { id: 'data', label: 'Data', icon: Database },
+  { id: 'security', label: 'Security', icon: Shield },
   { id: 'account', label: 'Account', icon: UserRound },
 ];
 
@@ -77,6 +79,7 @@ export default function SettingsView() {
           <AiSection me={me} />
           <DevelopersSection me={me} base={base} />
           <DataSection me={me} />
+          <SecuritySection />
           <AccountSection me={me} />
         </main>
       </div>
@@ -497,10 +500,14 @@ function AiSection({ me }: { me?: Me }) {
 
 function DevelopersSection({ me, base }: { me?: Me; base: string }) {
   const toast = useToast();
+  const { data: tf } = useTwoFactor();
+  // Full keys arrive only after you confirm it's you (they skip two-factor authentication).
+  const [keys, setKeys] = useState<Record<string, string> | null>(null);
+  const [asking, setAsking] = useState<string | null>(null);
   const [reveal, setReveal] = useState<string | null>(null);
   const [tool, setTool] = useState<'cli' | 'rest' | 'mcp'>('cli');
   const key = '<api key>';
-  const mask = (k: string) => (k ? `${k.slice(0, 6)}••••••••${k.slice(-4)}` : '');
+  const masked = (k: { hint?: string }) => (k.hint ? k.hint.replace('…', '••••••••') : '••••••••');
 
   return (
     <Section id="developers" title="Developers" desc="Any agent or script that can run a command or make an HTTP request can save to Trove and search it, including images, videos, audio and documents it uploads.">
@@ -508,21 +515,27 @@ function DevelopersSection({ me, base }: { me?: Me; base: string }) {
         title="API keys"
         desc={
           <>
-            For the CLI, scripts, Shortcuts, the extension and AI agents. Each key’s name is recorded as Via on what it saves. Managed in the <code>TROVE_API_KEYS</code> environment variable.
+            For the CLI, scripts, Shortcuts, the extension, the iOS app and AI agents. Each key’s name is recorded as Via on what it saves. A key works without two-factor authentication, so treat it like a password. Managed in the <code>TROVE_API_KEYS</code> environment variable.
           </>
         }
       >
         {me ? (
           me.apiKeys.map((k) => (
-            <Row key={k.name} inline icon={<KeyRound size={16} />} title={k.name} desc={<code className="set-key">{reveal === k.name ? k.key : mask(k.key)}</code>}>
-              <button className="icon-btn sm" aria-label={reveal === k.name ? `Hide the ${k.name} key` : `Show the ${k.name} key`} aria-pressed={reveal === k.name} onClick={() => setReveal(reveal === k.name ? null : k.name)}>
+            <Row key={k.name} inline icon={<KeyRound size={16} />} title={k.name} desc={<code className="set-key">{reveal === k.name && keys?.[k.name] ? keys[k.name] : masked(k)}</code>}>
+              <button
+                className="icon-btn sm"
+                aria-label={reveal === k.name ? `Hide the ${k.name} key` : `Show the ${k.name} key`}
+                aria-pressed={reveal === k.name}
+                onClick={() => (keys ? setReveal(reveal === k.name ? null : k.name) : setAsking(k.name))}
+              >
                 {reveal === k.name ? <EyeOff size={15} /> : <Eye size={15} />}
               </button>
               <button
                 className="icon-btn sm"
                 aria-label={`Copy the ${k.name} key`}
                 onClick={() => {
-                  navigator.clipboard.writeText(k.key);
+                  if (!keys?.[k.name]) return setAsking(k.name);
+                  navigator.clipboard.writeText(keys[k.name]);
                   toast.push({ text: `${k.name} key copied` });
                 }}
               >
@@ -534,6 +547,23 @@ function DevelopersSection({ me, base }: { me?: Me; base: string }) {
           <div className="set-block">
             <div className="skeleton" style={{ height: 34 }} />
             <div className="skeleton" style={{ height: 34 }} />
+          </div>
+        )}
+        {asking && tf && (
+          <div className="set-block">
+            <Confirm
+              id="keys-confirm"
+              twoFactor={tf.enabled}
+              prompt={`Confirm it’s you to see the ${asking} key.`}
+              action="Show"
+              onCancel={() => setAsking(null)}
+              run={async (proof) => {
+                const r = await api<{ apiKeys: { name: string; key: string }[] }>('/api/auth/keys', { method: 'POST', json: proof });
+                setKeys(Object.fromEntries(r.apiKeys.map((x) => [x.name, x.key])));
+                setReveal(asking);
+                setAsking(null);
+              }}
+            />
           </div>
         )}
       </Panel>

@@ -1,11 +1,12 @@
 // Lets Node tests import the web app's server modules: resolves extensionless TypeScript imports
-// ("./env" -> "./env.ts") and the "@/" alias, the "server-only" marker (a Next.js build-time check) to nothing, and
-// @vercel/blob to an in-memory store.
+// ("./env" -> "./env.ts") and the "@/" alias, the "server-only" marker (a Next.js build-time check) to nothing,
+// next/server's after() to running the work at once, and @vercel/blob to an in-memory store.
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export async function resolve(specifier, context, next) {
   if (specifier === 'server-only') return { url: 'data:text/javascript,export{}', shortCircuit: true };
+  if (specifier === 'next/server') return { url: 'data:text/javascript,export const after=(f)=>{typeof f==="function"?f():f}', shortCircuit: true };
   // State and secrets go to an in-memory Blob store.
   if (specifier === '@vercel/blob') return { url: new URL('./fake-blob.mjs', import.meta.url).href, shortCircuit: true };
   // The web app's "@/…" alias (tsconfig paths) points at web/.

@@ -214,8 +214,8 @@ flowchart LR
 | Variable | What |
 |---|---|
 | `NOTION_TOKEN`, `TROVE_LIBRARY_DS`, `TROVE_LIBRARY_DB` | Notion access and the database ids from the setup script |
-| `TROVE_PASSWORD`, `TROVE_SESSION_SECRET` | Web app sign-in. A browser you haven't approved also needs a code sent to your Telegram (or one of your API keys); approved browsers sign in with the password from anywhere |
-| `TROVE_SESSION_EPOCH` | Optional: set or change it to sign out every browser and forget every approved one. `TROVE_NEW_DEVICE_CHECK=off` drops the code step |
+| `TROVE_PASSWORD`, `TROVE_SESSION_SECRET` | Web app sign-in. Turn on two-factor authentication in Settings → Security and every sign-in also needs the code from an authenticator app (or a recovery code). Without it, a browser you haven't approved needs a code sent to your Telegram (or one of your API keys). Telegram tells you about every sign-in |
+| `TROVE_SESSION_EPOCH` | Optional: set or change it to sign out every browser and forget every approved one. `TROVE_2FA=off` ignores two-factor authentication (lost phone and recovery codes); `TROVE_NEW_DEVICE_CHECK=off` drops the Telegram step |
 | `TROVE_API_KEYS` | `Name:key,Name:key` (more in `TROVE_API_KEY_<NAME>`); the name shows as **Via** |
 | `TROVE_PUBLIC_URL`, `CRON_SECRET` | Public URL and the daily broken-link check |
 | `TROVE_STATE_URL` | Where Trove keeps its settings, sign-ins and sync bookkeeping: `workers/ai` URL + `/state` (Workers KV, free; it shares `AI_API_KEY`, or set `TROVE_STATE_KEY`). Without it, the Blob store below |
@@ -229,7 +229,7 @@ flowchart LR
 <details>
 <summary><b>Optional extras: AI, Shortcuts, Shows, backups</b></summary>
 
-- **AI and state (free):** deploy `workers/ai` (`wrangler kv namespace create trove-state` and put its id in `wrangler.toml`, `wrangler deploy`, `wrangler secret put TROVE_AI_SECRET`), then set `TROVE_STATE_URL` (worker URL + `/state`), `AI_BASE_URL` (worker URL + `/v1`), `AI_API_KEY`, `AI_MODEL=@cf/qwen/qwen3-30b-a3b-fp8`, `AI_VISION_MODEL=@cf/meta/llama-4-scout-17b-16e-instruct`, `AI_EMBED_MODEL=@cf/baai/bge-m3`. Optionally `wrangler secret put TROVE_ENRICH_KEY` so the worker processes waiting items every hour. The Workers Free plan stops at 10,000 neurons a day and can't bill. Without `AI_BASE_URL`, Trove uses Vercel AI Gateway (needs a card).
+- **AI and state (free):** deploy `workers/ai` (copy `wrangler.example.toml` to `wrangler.toml`, `wrangler kv namespace create trove-state` and put its id there, `wrangler deploy`, `wrangler secret put TROVE_AI_SECRET`), then set `TROVE_STATE_URL` (worker URL + `/state`), `AI_BASE_URL` (worker URL + `/v1`), `AI_API_KEY`, `AI_MODEL=@cf/qwen/qwen3-30b-a3b-fp8`, `AI_VISION_MODEL=@cf/meta/llama-4-scout-17b-16e-instruct`, `AI_EMBED_MODEL=@cf/baai/bge-m3`. Optionally `wrangler secret put TROVE_ENRICH_KEY` so the worker processes waiting items every hour. The Workers Free plan stops at 10,000 neurons a day and can't bill. Without `AI_BASE_URL`, Trove uses Vercel AI Gateway (needs a card).
 - **Shortcuts:** `python3 scripts/make-shortcut.py https://your-app` builds and signs all four.
 - **Shows:** connect Spotify and YouTube, and redeploy `workers/ai` so its hourly cron syncs them ([docs/shows.md](docs/shows.md)).
 - **Backup:** a private repo with `.github/workflows/backup.yml` running `trove backup library` nightly and a `TROVE_API_KEY` secret.

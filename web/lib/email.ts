@@ -39,11 +39,52 @@ function ownText(text: string) {
 
 export type EmailResult = { saved: SaveResult[]; errors: string[]; kind: 'links' | 'article' | 'note' | 'files' | 'none'; base?: SaveInput };
 
+const domainOf = (address?: string) => address?.split('@').pop()?.toLowerCase() || '';
+
+/**
+ * Did Cloudflare Email Routing authenticate the sender's domain? Anyone can write any address in
+ * From, so an allowed address only counts with a pass for its own domain: SPF for the envelope
+ * sender, a DKIM signature by the domain, or DMARC for the From header. Cloudflare puts its
+ * results in the first Authentication-Results field (authserv-id mx.cloudflare.net); null when
+ * there are none to go by.
+ */
+export function senderVerified(raw: ArrayBuffer | Uint8Array, sender: { address: string; envelope: boolean; headerFrom?: string }): boolean | null {
+  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  const head = Buffer.from(bytes.subarray(0, 128 * 1024)).toString('latin1');
+  const end = head.search(/\r?\n\r?\n/);
+  const fields = (end >= 0 ? head.slice(0, end) : head).replace(/\r?\n[ \t]+/g, ' ').split(/\r?\n/);
+  const field = fields.find((l) => /^authentication-results\s*:/i.test(l));
+  if (!field) return null;
+  const [serv, ...results] = field.slice(field.indexOf(':') + 1).replace(/\([^)]*\)/g, ' ').split(';').map((p) => p.trim());
+  if (serv.split(/\s+/)[0].toLowerCase() !== 'mx.cloudflare.net') return null;
+  const domain = domainOf(sender.address);
+  if (!domain) return false;
+  // Relaxed alignment: the same domain, or one a parent of the other (never a bare TLD).
+  const aligned = (d: string) => d.includes('.') && (d === domain || domain.endsWith(`.${d}`) || d.endsWith(`.${domain}`));
+  for (const r of results) {
+    const m = /^(spf|dkim|dmarc)\s*=\s*(\w+)(.*)$/i.exec(r);
+    if (!m || m[2].toLowerCase() !== 'pass') continue;
+    const props: Record<string, string> = {};
+    for (const p of m[3].matchAll(/([\w.-]+)\s*=\s*"?([^\s";]+)"?/g)) props[p[1].toLowerCase()] = p[2].toLowerCase();
+    const method = m[1].toLowerCase();
+    if (method === 'spf' && sender.envelope && (props['smtp.mailfrom'] ? aligned(domainOf(props['smtp.mailfrom'])) : true)) return true;
+    if (method === 'dkim') {
+      const d = props['header.d'] || domainOf(props['header.i']);
+      if (d && aligned(d)) return true;
+    }
+    if (method === 'dmarc' && aligned(props['header.from'] || domainOf(sender.headerFrom))) return true;
+  }
+  return false;
+}
+
 export async function handleEmail(raw: ArrayBuffer | Uint8Array, envelopeFrom?: string): Promise<EmailResult> {
   const cfg = emailConfig()!;
   const mail = await PostalMime.parse(raw);
   const from = (envelopeFrom || mail.from?.address || '').toLowerCase();
   if (cfg.from.size && !cfg.from.has(from)) throw Object.assign(new Error(`Sender ${from || '(unknown)'} is not allowed`), { status: 403 });
+  const verified = senderVerified(raw, { address: from, envelope: !!envelopeFrom, headerFrom: mail.from?.address });
+  if (verified === false) throw Object.assign(new Error(`Sender ${from} could not be verified (SPF, DKIM and DMARC didn’t pass for ${domainOf(from)})`), { status: 403 });
+  if (verified === null) console.warn('email: no Authentication-Results from Cloudflare; sender checked by address only');
 
   const subject = stripSubject(mail.subject || '');
   const d = parseDirectives(subject);

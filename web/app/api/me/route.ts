@@ -7,7 +7,9 @@ import { telegramConfig } from '@/lib/telegram';
 
 const notionUrl = (id: string) => (id ? `https://www.notion.so/${id.replace(/-/g, '')}` : '');
 
-/** GET /api/me -> settings for the web app (session only: includes API keys for wiring up agents). */
+const hint = (k: string) => (k.length > 12 ? `${k.slice(0, 4)}…${k.slice(-4)}` : '…');
+
+/** GET /api/me -> settings for the web app. API keys come masked: Settings shows one after you confirm it's you (POST /api/auth/keys). */
 export async function GET(req: Request) {
   const who = caller(req);
   if (!who) return unauthorized();
@@ -17,7 +19,7 @@ export async function GET(req: Request) {
   return json({
     publicUrl: e.publicUrl,
     notion: { library: notionUrl(e.libraryDb) },
-    apiKeys: who.kind === 'session' ? e.apiKeys : e.apiKeys.filter((k) => k.name === who.via).map((k) => ({ name: k.name, key: '' })),
+    apiKeys: (who.kind === 'session' ? e.apiKeys : e.apiKeys.filter((k) => k.name === who.via)).map((k) => ({ name: k.name, key: '', hint: who.kind === 'session' ? hint(k.key) : '' })),
     cron: !!e.cronSecret,
     telegram: tg ? { configured: true, bot: process.env.TELEGRAM_BOT_USERNAME || null } : { configured: false },
     email: mail ? { configured: true, address: mail.address || null } : { configured: false },

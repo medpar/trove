@@ -219,10 +219,10 @@ export function ShowsSettings({ base }: { base: string }) {
                 In the Shortcuts app, tap <strong>Automation → New → App</strong>, choose <strong>Spotify</strong> and <strong>YouTube</strong>, then <strong>Is Closed</strong> and <strong>Run Immediately</strong>.
               </li>
               <li>
-                Add the action <strong>Get Contents of URL</strong>, set its method to <strong>POST</strong>, and paste this URL with one of your API keys in place of <code>&lt;api key&gt;</code>:
+                Add the action <strong>Get Contents of URL</strong> with this URL, set its method to <strong>POST</strong>, and under <strong>Headers</strong> add <code>Authorization</code> with the value <code>Bearer &lt;api key&gt;</code> (one of your API keys):
               </li>
             </ol>
-            <CodeBox>{`${base}/api/media/sync?key=<api key>`}</CodeBox>
+            <CodeBox>{`${base}/api/media/sync`}</CodeBox>
             <p className="set-hint">
               The hourly sync runs from the trove-ai Cloudflare worker’s cron when it has <code>TROVE_ENRICH_KEY</code>.
             </p>

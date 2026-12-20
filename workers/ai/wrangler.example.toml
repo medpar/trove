@@ -9,7 +9,7 @@ binding = "AI"
 # Trove's state documents (GET/PUT /state/<name>); Trove's TROVE_STATE_URL points here.
 [[kv_namespaces]]
 binding = "STATE"
-id = "<your KV namespace id>"
+id = "<your KV namespace id>"   # wrangler kv namespace create trove-state
 
 [vars]
 DEFAULT_MODEL = "@cf/qwen/qwen3-30b-a3b-fp8"

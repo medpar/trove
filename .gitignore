@@ -11,3 +11,6 @@ extension/config.local.json
 
 # Wrangler local state
 .wrangler/
+
+# Your own worker config (holds account-specific ids); copy from wrangler.example.toml
+workers/ai/wrangler.toml

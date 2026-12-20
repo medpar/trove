@@ -15,7 +15,7 @@ export const CODE_MINUTES = 10;
 
 const hmac = (v: string, secret: string) => createHmac('sha256', secret).update(v).digest('base64url');
 
-function safeEqual(a: string, b: string) {
+export function safeEqual(a: string, b: string) {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
@@ -89,15 +89,49 @@ export function cookieValue(header: string | null, name: string) {
 
 export type Caller = { kind: 'session' | 'key'; via: string };
 
-/** Who is calling? Session cookie (web app, extension popup), or an API key (agents, Shortcuts, extension). */
-export function caller(req: Request): Caller | null {
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/**
+ * Did a page on Trove itself make this request? Browsers send cookies along with requests other
+ * sites trigger, so a request that changes something only counts its session cookie when it comes
+ * from Trove's own pages (cross-site request forgery). Apps and scripts send neither header.
+ */
+export function fromTrove(req: Request) {
+  if (SAFE_METHODS.has(req.method.toUpperCase())) return true;
+  const site = req.headers.get('sec-fetch-site');
+  if (site && site !== 'same-origin' && site !== 'none') return false;
+  const origin = req.headers.get('origin');
+  if (!origin) return true;
+  if (/^(chrome|moz|safari-web)-extension:\/\//.test(origin)) return true;
+  let host = '';
+  try {
+    host = new URL(origin).host;
+  } catch {
+    return false;
+  }
+  const hosts = [new URL(req.url).host, req.headers.get('x-forwarded-host'), req.headers.get('host')].filter(Boolean);
+  return hosts.includes(host);
+}
+
+/** The API key a request carries: Authorization: Bearer <key>, or X-API-Key (never the URL, where keys end up in logs and history). */
+export function requestKey(req: Request) {
   const auth = req.headers.get('authorization');
   const bearer = auth?.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : null;
-  const key = bearer || req.headers.get('x-api-key') || new URL(req.url).searchParams.get('key');
-  const name = apiKeyName(key);
+  return bearer || req.headers.get('x-api-key');
+}
+
+/** Who is calling? Session cookie (web app), or an API key (agents, Shortcuts, extension, iOS app). */
+export function caller(req: Request): Caller | null {
+  const name = apiKeyName(requestKey(req));
   if (name) return { kind: 'key', via: name };
-  if (verifySession(cookieValue(req.headers.get('cookie'), SESSION_COOKIE))) return { kind: 'session', via: '' };
+  if (verifySession(cookieValue(req.headers.get('cookie'), SESSION_COOKIE)) && fromTrove(req)) return { kind: 'session', via: '' };
   return null;
+}
+
+/** Vercel Cron (Authorization: Bearer <CRON_SECRET>). */
+export function isCron(req: Request) {
+  const secret = env().cronSecret;
+  return !!secret && safeEqual(req.headers.get('authorization') || '', `Bearer ${secret}`);
 }
 
 export const json = (data: unknown, init: ResponseInit = {}) =>

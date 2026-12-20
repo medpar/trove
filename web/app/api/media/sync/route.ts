@@ -1,12 +1,11 @@
 import { after } from 'next/server';
-import { caller, json, unauthorized } from '@/lib/auth';
-import { env } from '@/lib/env';
+import { caller, isCron, json, unauthorized } from '@/lib/auth';
 import { syncAll } from '@/lib/media-sync';
 
 export const maxDuration = 300;
 
 async function handle(req: Request) {
-  const cron = env().cronSecret && req.headers.get('authorization') === `Bearer ${env().cronSecret}`;
+  const cron = isCron(req);
   if (!cron && !caller(req)) return unauthorized();
   const sp = new URL(req.url).searchParams;
   const deep = /^(1|true)$/.test(sp.get('deep') || '');

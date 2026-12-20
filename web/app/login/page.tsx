@@ -2,14 +2,32 @@
 import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { useRef, useState } from 'react';
 
-type Answer = { ok?: boolean; error?: string; needsCode?: boolean; challenge?: string; via?: 'telegram' | 'key'; expired?: boolean; wrong?: boolean };
+type Via = 'app' | 'telegram' | 'key';
+type Answer = { ok?: boolean; error?: string; needsCode?: boolean; challenge?: string; via?: Via; expired?: boolean; wrong?: boolean };
+
+/** Where to go after signing in: only a page on Trove itself (never `//host` or `/\host`, which browsers read as another site). */
+function nextPage() {
+  const next = new URLSearchParams(location.search).get('next') || '/';
+  try {
+    const u = new URL(next, location.origin);
+    if (u.origin === location.origin && next.startsWith('/') && !/^\/[\\/]/.test(next)) return u.pathname + u.search + u.hash;
+  } catch { /* not a URL */ }
+  return '/';
+}
+
+const PROMPT: Record<Via, string> = {
+  app: 'Enter the 6-digit code from your authenticator app.',
+  telegram: 'Enter the code Trove sent to your Telegram.',
+  key: 'Enter one of your API keys.',
+};
 
 export default function Login() {
   const [pw, setPw] = useState('');
   const [code, setCode] = useState('');
   const [step, setStep] = useState<'password' | 'code'>('password');
   const [challenge, setChallenge] = useState('');
-  const [via, setVia] = useState<'telegram' | 'key'>('telegram');
+  const [via, setVia] = useState<Via>('telegram');
+  const [recovery, setRecovery] = useState(false);
   const [note, setNote] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -27,8 +45,7 @@ export default function Login() {
     }).catch(() => null);
     const r: Answer = res ? await res.json().catch(() => ({})) : { error: 'Couldn’t reach Trove. Check your connection.' };
     if (res?.ok) {
-      const next = new URLSearchParams(location.search).get('next') || '/';
-      location.href = next.startsWith('/') && !next.startsWith('//') ? next : '/';
+      location.href = nextPage();
       return;
     }
     setBusy(false);
@@ -57,7 +74,7 @@ export default function Login() {
       if (!pw) return setErr('Enter your password.');
       return send(false);
     }
-    if (!code.trim()) return setErr(via === 'telegram' ? 'Enter the code from Telegram.' : 'Enter an API key.');
+    if (!code.trim()) return setErr(via === 'app' ? (recovery ? 'Enter a recovery code.' : 'Enter the code from your authenticator app.') : via === 'telegram' ? 'Enter the code from Telegram.' : 'Enter an API key.');
     return send(true);
   };
 
@@ -75,14 +92,17 @@ export default function Login() {
           </>
         ) : (
           <>
-            <h1>Approve this browser</h1>
-            <p>{note || (via === 'telegram' ? 'Enter the code Trove sent to your Telegram.' : 'Enter one of your API keys.')}</p>
-            <label className="sr" htmlFor="code">{via === 'telegram' ? 'Code from Telegram, or an API key' : 'API key'}</label>
+            <h1>{via === 'app' ? 'Two-factor authentication' : 'Approve this browser'}</h1>
+            <p>{via === 'app' ? (recovery ? 'Enter one of your recovery codes. Each works once.' : PROMPT.app) : note || PROMPT[via]}</p>
+            <label className="sr" htmlFor="code">
+              {via === 'app' ? (recovery ? 'Recovery code' : 'Code from your authenticator app') : via === 'telegram' ? 'Code from Telegram, or an API key' : 'API key'}
+            </label>
             <input
               id="code"
               ref={codeRef}
               className="input"
-              placeholder={via === 'telegram' ? '6-digit code or API key' : 'API key'}
+              placeholder={via === 'app' ? (recovery ? 'xxxx-xxxx-xxxx' : '6-digit code') : via === 'telegram' ? '6-digit code or API key' : 'API key'}
+              inputMode={via === 'app' && !recovery ? 'numeric' : undefined}
               autoComplete="one-time-code"
               autoCapitalize="off"
               autoCorrect="off"
@@ -100,12 +120,27 @@ export default function Login() {
         </button>
         {step === 'code' && (
           <div className="login-alt">
-            <button type="button" className="btn ghost sm" onClick={() => { setStep('password'); setErr(''); setNote(''); }} disabled={busy}>
+            <button type="button" className="btn ghost sm" onClick={() => { setStep('password'); setErr(''); setNote(''); setRecovery(false); }} disabled={busy}>
               <ArrowLeft size={14} /> Back
             </button>
             {via === 'telegram' && (
               <button type="button" className="btn ghost sm" onClick={() => send(false)} disabled={busy}>
                 Send a new code
+              </button>
+            )}
+            {via === 'app' && (
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => {
+                  setRecovery(!recovery);
+                  setCode('');
+                  setErr('');
+                  requestAnimationFrame(() => codeRef.current?.focus());
+                }}
+                disabled={busy}
+              >
+                {recovery ? 'Use the app instead' : 'Use a recovery code'}
               </button>
             )}
           </div>
